@@ -19,10 +19,14 @@ from urllib.parse import urlparse
 import requests
 
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PROVIDER = "newapi"
 CHECKIN_PATH = "/api/user/checkin"
 POW_PATH = "/api/user/pow/challenge"
+SELF_PATH = "/api/user/self"
+AFF_TRANSFER_PATH = "/api/user/aff_transfer"
+TOPUP_PATH = "/api/user/topup"
+REDEEM_KEYS_ENV = "NEWAPI_REDEEM_KEYS"
 
 ACCOUNTS_ENV = "NEWAPI_ACCOUNTS"
 ACCOUNT_FILE_ENV = "NEWAPI_ACCOUNT_FILE"
@@ -731,6 +735,15 @@ class NewAPIClient:
             )
         return parse_challenge(payload)
 
+    def self_info(self, account: Account) -> Tuple[int, Any]:
+        return self._request(account, "GET", SELF_PATH)
+
+    def transfer_aff_quota(self, account: Account, quota: int) -> Tuple[int, Any]:
+        return self._request(account, "POST", AFF_TRANSFER_PATH, body={"quota": int(quota)})
+
+    def redeem_key(self, account: Account, key: str) -> Tuple[int, Any]:
+        return self._request(account, "POST", TOPUP_PATH, body={"key": key})
+
     def claim(self, account: Account, challenge: Optional[PowChallenge]) -> Tuple[int, Any, bool]:
         query = None
         if challenge is not None:
@@ -745,6 +758,80 @@ class NewAPIClient:
             query=query,
         )
         return status, payload, challenge is not None
+
+
+def _redeem_keys() -> List[str]:
+    raw = env_text(REDEEM_KEYS_ENV)
+    return [key.strip() for key in re.split(r"[,&\n]+", raw) if key.strip()]
+
+
+def run_task_center(account: Account, client: NewAPIClient) -> str:
+    """任务中心补充项：邀请返利转余额 + 可选兑换码充值（NEWAPI_REDEEM_KEYS）。
+
+    返回摘要文本；任一步失败只附注，不改变签到结论。
+    """
+    notes: List[str] = []
+    try:
+        status, payload = client.self_info(account)
+        if 200 <= status < 300 and payload.get("success") is not False:
+            data = response_data(payload)
+            if isinstance(data, dict):
+                aff_quota = parse_decimal(data.get("aff_quota"))
+                quota_before = parse_decimal(data.get("quota"))
+                if aff_quota is not None and aff_quota > 0:
+                    transfer_status, transfer_payload = client.transfer_aff_quota(
+                        account, int(aff_quota)
+                    )
+                    if (
+                        200 <= transfer_status < 300
+                        and transfer_payload.get("success") is not False
+                    ):
+                        try:
+                            s2, p2 = client.self_info(account)
+                            d2 = response_data(p2) if 200 <= s2 < 300 else None
+                            aff_after = (
+                                parse_decimal(d2.get("aff_quota"))
+                                if isinstance(d2, dict)
+                                else None
+                            )
+                            quota_after = (
+                                parse_decimal(d2.get("quota"))
+                                if isinstance(d2, dict)
+                                else None
+                            )
+                            if aff_after == 0 or (
+                                quota_before is not None
+                                and quota_after is not None
+                                and quota_after > quota_before
+                            ):
+                                notes.append("邀请返利转余额 +%d" % int(aff_quota))
+                            else:
+                                notes.append("邀请返利转余额已提交，回读待确认")
+                        except NewAPIError:
+                            notes.append("邀请返利转余额已提交，回读失败")
+                    else:
+                        message = payload_message(transfer_payload)
+                        notes.append(
+                            "邀请返利转余额失败：%s"
+                            % sanitize_message(message or "服务端拒绝", account)
+                        )
+    except NewAPIError as error:
+        notes.append("任务中心查询失败：%s" % sanitize_message(error, account))
+
+    for key in _redeem_keys():
+        try:
+            status, payload = client.redeem_key(account, key)
+            if 200 <= status < 300 and payload.get("success") is not False:
+                notes.append("兑换码充值成功")
+            else:
+                message = payload_message(payload)
+                notes.append(
+                    "兑换码充值失败：%s"
+                    % sanitize_message(message or "服务端拒绝", account)
+                )
+        except NewAPIError as error:
+            notes.append("兑换码充值失败：%s" % sanitize_message(error, account))
+    return "；".join(notes)
 
 
 def run_account(
@@ -1090,6 +1177,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if index not in selected:
             continue
         result = run_account(index, account, client, query_only=args.query)
+        if result.ok and not args.query:
+            note = run_task_center(account, client)
+            if note:
+                result.message = "%s；%s" % (result.message, note)
         results.append(result)
         emit(result.as_dict())
 

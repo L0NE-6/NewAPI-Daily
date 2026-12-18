@@ -322,6 +322,49 @@ class FlowTests(unittest.TestCase):
         with self.assertRaises(MODULE.APIError):
             MODULE.solve_challenge(challenge, budget_seconds=1)
 
+    def test_task_center_transfers_aff_quota_and_reads_back(self):
+        client, transport = self.client(
+            FakeResponse({"success": True, "data": {"aff_quota": 500000, "quota": 100}}),
+            FakeResponse({"success": True, "message": "Transfer successful", "data": None}),
+            FakeResponse({"success": True, "data": {"aff_quota": 0, "quota": 500100}}),
+        )
+        note = MODULE.run_task_center(self.account(), client)
+        self.assertIn("邀请返利转余额 +500000", note)
+        calls = [c for session in transport.sessions for c in session.calls]
+        self.assertEqual(3, len(calls))
+        self.assertEqual("/api/user/self", calls[0][1].replace("https://newapi.example", ""))
+        self.assertEqual("POST", calls[1][0])
+        self.assertEqual("/api/user/aff_transfer", calls[1][1].replace("https://newapi.example", ""))
+        self.assertEqual({"quota": 500000}, calls[1][2]["json"])
+
+    def test_task_center_skips_zero_aff_quota_and_redeems_keys(self):
+        import os
+        from unittest import mock
+
+        client, transport = self.client(
+            FakeResponse({"success": True, "data": {"aff_quota": 0, "quota": 100}}),
+            FakeResponse({"success": True, "data": 500}),
+            FakeResponse({"success": False, "message": "invalid key"}),
+        )
+        with mock.patch.dict(os.environ, {"NEWAPI_REDEEM_KEYS": "KEY-1,KEY-2"}):
+            note = MODULE.run_task_center(self.account(), client)
+        calls = [c for session in transport.sessions for c in session.calls]
+        self.assertEqual(3, len(calls))
+        self.assertEqual("/api/user/topup", calls[1][1].replace("https://newapi.example", ""))
+        self.assertEqual({"key": "KEY-1"}, calls[1][2]["json"])
+        self.assertEqual({"key": "KEY-2"}, calls[2][2]["json"])
+        self.assertIn("兑换码充值成功", note)
+        self.assertIn("兑换码充值失败", note)
+
+    def test_task_center_transfer_failure_is_reported(self):
+        client, _ = self.client(
+            FakeResponse({"success": True, "data": {"aff_quota": 600000, "quota": 0}}),
+            FakeResponse({"success": False, "message": "insufficient"}),
+        )
+        note = MODULE.run_task_center(self.account(), client)
+        self.assertIn("邀请返利转余额失败", note)
+        self.assertIn("insufficient", note)
+
 
 if __name__ == "__main__":
     unittest.main()

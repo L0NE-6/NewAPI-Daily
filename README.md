@@ -6,7 +6,7 @@
 
 **New API 每日签到 · PoW 支持 · 人工验证显式分类 · JSONL**
 
-> 当前版本：**v1.0.0**（2026-11-24） · 空 body 提交，PoW 有界求解，签到后必须回读 checked_in_today
+> 当前版本：**v1.1.0**（2026-12-18） · 空 body 提交，PoW 有界求解，签到后必须回读 checked_in_today
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -353,3 +353,13 @@ NewAPI-Daily/
 <div align="center">
   <sub>L0NE-6 · DAILY SIGNAL &nbsp;|&nbsp; 点个 <b>Star</b>，让下一轮自动化有迹可循</sub>
 </div>
+
+---
+
+## 任务中心（v1.1.0）
+
+签到成功 / 今日已签后继续执行 best-effort 的任务中心项（失败只附注，不改变签到结论）：
+
+- 邀请返利转余额：`GET /api/user/self` 读 `aff_quota`，>0 时 `POST /api/user/aff_transfer {"quota": <aff_quota>}`，再读 `/api/user/self` 确认 `aff_quota=0` 或 `quota` 增加
+- 兑换码充值：`NEWAPI_REDEEM_KEYS`（逗号 / 换行分隔）→ 逐个 `POST /api/user/topup {"key": ...}`
+- New API 上游没有「任务中心」；官方可赚额度项即每日签到、邀请返利、兑换码充值
